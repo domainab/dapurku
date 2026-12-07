@@ -48,6 +48,10 @@
       <div class="stat"><span>Pesanan aktif</span><b id="sAktif">-</b></div>
       <div class="stat" style="background:var(--red-soft);border-color:var(--red-soft)"><span style="color:var(--red-ink);font-weight:600">Menunggu bayar</span><b id="sWait" style="color:var(--red-ink)">-</b></div>
     </div>
+    <section class="panelw" id="callsBox" aria-label="Perlu ditangani" hidden style="border-color:var(--chili)">
+      <div class="row between" style="flex-wrap:wrap;gap:8px"><span style="font-size:16px;font-weight:700">Perlu ditangani</span><span class="muted" style="font-size:13px" id="callsCount"></span></div>
+      <div id="calls" style="display:flex;flex-direction:column;gap:8px;margin-top:12px"></div>
+    </section>
     <section class="panelw" aria-label="Denah meja">
       <div class="row between" style="flex-wrap:wrap;gap:8px"><span style="font-size:16px;font-weight:700">Denah meja</span>
         <div class="legend"><span><i style="border:1px solid #C9C7BF"></i>Kosong</span><span><i style="background:var(--amber)"></i>Dimasak</span><span><i style="background:var(--ink)"></i>Sedang makan</span><span><i style="background:var(--chili)"></i>Menunggu bayar</span></div></div>
@@ -66,7 +70,7 @@
 <script>
 (function () {
   var $ = function (i) { return document.getElementById(i); };
-  var filter = '', selId = null, orders = [], data = null, uang = null;
+  var filter = '', selId = null, orders = [], data = null, uang = null, calls = [];
   var INFO = { kosong: 'Kosong', masak: 'Dimasak', makan: 'Makan', bayar: 'Belum bayar' };
 
   function clock() {
@@ -134,16 +138,38 @@
   }
   function select(id) { selId = id; uang = null; renderOrders(); loadSide(); if (data) renderStats(); }
 
+  function renderCalls() {
+    $('callsBox').hidden = calls.length === 0;
+    $('callsCount').textContent = calls.length ? calls.length + ' menunggu' : '';
+    $('calls').innerHTML = calls.map(function (c) {
+      return '<div class="row between" style="gap:10px;padding:10px 14px;border-radius:14px;background:var(--red-soft)">' +
+        '<span style="font-size:14px;min-width:0"><b>' + DK.esc(c.judul) + '</b> <span class="muted">· ' + DK.esc(c.isi) + ' · ' + DK.jam(c.at) + '</span></span>' +
+        '<button type="button" class="chip sm" data-c="' + c.id + '" style="flex-shrink:0">Sudah ditangani</button></div>';
+    }).join('');
+  }
+  $('calls').addEventListener('click', function (e) {
+    var b = e.target.closest('[data-c]'); if (!b) return;
+    b.disabled = true;
+    DK.api('/api/staff/panggilan/' + b.dataset.c + '/selesai', { body: {} })
+      .then(load)
+      .catch(function (er) { b.disabled = false; alert(er.message); });
+  });
+
   function load() {
-    return Promise.all([DK.api('/api/staff/kasir'), DK.api('/api/staff/orders?limit=40&filter=' + filter)]).then(function (r) {
-      data = r[0]; orders = r[1];
+    return Promise.all([
+      DK.api('/api/staff/kasir'),
+      DK.api('/api/staff/orders?limit=40&filter=' + filter),
+      DK.api('/api/staff/panggilan')
+    ]).then(function (r) {
+      data = r[0]; orders = r[1]; calls = r[2];
+      renderCalls();
       if (selId == null && orders.length) {
         var w = orders.filter(function (o) { return o.status === 'menunggu_bayar' && o.metode === 'tunai'; })[0];
         selId = (w || orders[0]).id;
         loadSide();
       }
       renderStats(); renderOrders();
-    }).catch(function (e) { if (e.status === 401 || e.status === 403) location.href = '/login.html?next=/kasir.html'; });
+    }).catch(function (e) { if (e.status === 401 || e.status === 403) location.href = '/login?next=/kasir'; });
   }
 
   $('filters').addEventListener('click', function (e) {
@@ -180,7 +206,7 @@
     if (u) { uang = +u.dataset.u; loadSide(); return; }
     if (!a) return;
     var act = a.dataset.a, id = selId, p;
-    if (act === 'struk') { window.open('/struk.html?id=' + id, '_blank'); return; }
+    if (act === 'struk') { window.open('/struk?id=' + id, '_blank'); return; }
     if (act === 'batal') { if (!confirm('Batalkan pesanan ini?')) return; p = DK.api('/api/staff/orders/' + id + '/batal', { body: {} }); }
     else if (act === 'tunai') p = DK.api('/api/staff/orders/' + id + '/bayar-tunai', { body: { uang: uang } });
     else if (act === 'qris') p = DK.api('/api/staff/orders/' + id + '/konfirmasi-qris', { body: {} });
@@ -202,7 +228,8 @@
     document.body.appendChild(bd);
   });
 
-  DK.requireLogin().then(function () {
+  DK.requireLogin().then(function (me) {
+    if (me.role !== 'kasir' && me.role !== 'admin') { location.href = '/login?next=/kasir'; return; }
     load(); setInterval(function () { load().then(function () { if (!document.activeElement || document.activeElement.id !== 'uang') loadSide(); }); }, 6000);
     DK.listen('/api/staff/events', function (n) {
       DK.chime(); DK.toast({ judul: n.judul, isi: n.isi });
